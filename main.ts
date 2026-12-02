@@ -367,7 +367,9 @@ class Puzzle {
 // cell's belief log-odds is priorLO + msgR + msgC. One sweep updates every
 // row line using column messages as per-cell weights, then every column
 // line using the fresh row messages. Stops early when messages settle.
-function bpSweeps(puz, grid, msgR, msgC, sweeps, damp) {
+// Optional reinforcement (reinf > 0) nudges messages toward the current
+// belief each sweep, polarizing BP out of some bad fixed points.
+function bpSweeps(puz, grid, msgR, msgC, sweeps, damp, reinf) {
   const { w, h, lines, marg, rW, priorLO } = puz;
   let meanChange = 0;
   for (let sweep = 0; sweep < sweeps; sweep++) {
@@ -405,8 +407,15 @@ function bpSweeps(puz, grid, msgR, msgC, sweeps, damp) {
         }
       }
     }
+    if (reinf) {
+      for (let i = 0; i < w * h; i++) {
+        if (grid[i] >= 0) continue;
+        const d = reinf * Math.tanh((priorLO + msgR[i] + msgC[i]) / 2);
+        msgR[i] += d / 2; msgC[i] += d / 2;
+      }
+    }
     meanChange = count ? change / count : 0;
-    if (meanChange < 0.002) break;
+    if (!reinf && meanChange < 0.002) break;
   }
   return meanChange;
 }
@@ -443,7 +452,7 @@ function bpDecimate(puz, baseGrid, budget, opts) {
   }
   function rec(grid, msgR, msgC, sweeps, depth) {
     if (puz.work - startWork > budget) throw 'budget';
-    const mc = bpSweeps(puz, grid, msgR, msgC, sweeps, opts.damp);
+    const mc = bpSweeps(puz, grid, msgR, msgC, sweeps, opts.damp, opts.reinf || 0);
     if (mc < 0) return null;
     // BP failing to settle after a decimation step means the fixed cells
     // fight the clues; prune instead of exploring flips under a conflict.
@@ -542,13 +551,18 @@ function search(puz, grid, budget, mode) {
   }
 }
 
+// Attempt order mixes families early (large-batch, tiny-batch, noisy,
+// reinforced): different families crack different large puzzles, and the
+// global work cap means later attempts may never run.
 const BP_ATTEMPTS = [
   { damp: 0.4, initSweeps: 35, sweeps: 10, batchFrac: 0.25, noise: 0, salt: 1 },
-  { damp: 0.55, initSweeps: 18, sweeps: 8, batchFrac: 0.1, noise: 0, salt: 2 },
-  { damp: 0.35, initSweeps: 30, sweeps: 10, batchFrac: 0.08, noise: 2.0, salt: 6 },
+  { damp: 0.55, initSweeps: 18, sweeps: 4, batchFrac: 0.01, noise: 0, salt: 2 },
   { damp: 0.5, initSweeps: 15, sweeps: 6, batchFrac: 0.06, noise: 1.5, salt: 4 },
+  { damp: 0.3, initSweeps: 25, sweeps: 8, batchFrac: 0.12, noise: 0.7, salt: 3, reinf: 0.2 },
+  { damp: 0.55, initSweeps: 18, sweeps: 8, batchFrac: 0.1, noise: 0, salt: 2 },
+  { damp: 0.35, initSweeps: 30, sweeps: 10, batchFrac: 0.08, noise: 2.0, salt: 6, reinf: 0.15 },
+  { damp: 0.45, initSweeps: 22, sweeps: 8, batchFrac: 0.15, noise: 1.0, salt: 5, reinf: 0.1 },
   { damp: 0.3, initSweeps: 25, sweeps: 8, batchFrac: 0.12, noise: 0.7, salt: 3 },
-  { damp: 0.45, initSweeps: 22, sweeps: 8, batchFrac: 0.15, noise: 1.0, salt: 5 },
 ];
 // Total BP-decimation work across the whole set, in line solves. Sized so
 // the set finishes well inside the 60s wall even on a slower sandbox.
